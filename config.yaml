@@ -1,0 +1,663 @@
+# irface: face unlock with an IR camera.
+# Installed as /etc/irface/config.yaml. The daemon reads it again at every
+# restart (sudo systemctl restart irfaced).
+
+camera:
+  # "auto" = first /dev/video* node whose name contains name_match and that
+  # offers pixel_format. Otherwise a path, e.g. /dev/video2.
+  device: auto
+  name_match: "Integrated"
+  pixel_format: GREY
+  width: 640
+  height: 360
+  # with the emitter in alternating mode the camera delivers 15 fps (half lit)
+  fps: 15
+  # number of V4L2 buffers (fewer = less latency)
+  buffers: 2
+  # if the privacy shutter is closed, skip straight to the password
+  respect_privacy_switch: true
+  # timeout of a single frame read [s]
+  read_timeout_s: 1.0
+  # max frames with the emitter off skipped per read (in alternating mode
+  # this is one in two; past this limit the last frame is returned anyway)
+  max_skipped_frames: 4
+  # which frame is lit is told by the camera, as on Windows Hello: the
+  # Microsoft FrameIllumination metadata in the UVC header of each frame, read
+  # from the metadata node of the same camera (UVCM format)
+  metadata:
+    enabled: true
+    # "auto" = node of the same camera that offers format, or a path
+    device: auto
+    format: UVCM
+    buffers: 4
+  # only used if there is no metadata: frames with a mean brightness below
+  # this value are taken as "emitter off" (works only in the dark: in
+  # daylight the unlit frames are bright too)
+  dark_frame_max_mean: 2.0
+
+# IR illuminator: turned on with a UVC control of the Microsoft Camera
+# Extension (unit 7, selector 6 on the Luxvisions 30c9:00c2 camera).
+# Value 01 03 02 = alternating (one frame lit, one dark, like Windows
+# Hello); 01 03 03 = always on; 01 03 01 = off (default at boot).
+# Alternating is used: when pulsed, the LED is much stronger and the exposure
+# short, so the face is lit by the emitter even in strong ambient light.
+# Always on, the face is lit mostly by the room (backlight, eyes in shadow).
+# Office test: median score 0.70 (always on) vs 0.80 (alternating), worst
+# cases 0.46 vs 0.68, with no speed gain (inference, ~85 ms per frame, is
+# already close to the 7.5 lit frames per second).
+# For other laptops see docs/hardware.md (how to find unit and selector).
+emitter:
+  enabled: true
+  unit: 7
+  selector: 6
+  value: "010302000000000000"
+
+paths:
+  models_dir: /usr/local/share/irface/models
+  faces_dir: /var/lib/irface/faces
+  socket: /run/irface/irface.sock
+  # PAM service with the password only, used to authorize face enrollment and
+  # deletion from the app (the face cannot enroll itself)
+  enroll_pam_service: irface-enroll
+  # file with the score history (to tune the threshold); "" = disabled
+  score_log: /var/log/irface/scores.log
+
+models:
+  detector: det_10g.onnx
+  recognizer: w600k_r50.onnx
+  threads: 6
+  # cores used for inference: "performance" = P-cores only (read from
+  # /sys/devices/cpu_core/cpus; on E/LP-E cores it is 2-3 times slower),
+  # "all" = no restriction, or a list such as "0-11"
+  cpu_affinity: performance
+
+detector:
+  # network input size (multiples of the largest stride)
+  input_width: 640
+  input_height: 384
+  score_threshold: 0.5
+  nms_threshold: 0.4
+  # SCRFD model interface
+  strides: [8, 16, 32]
+  anchors_per_cell: 2
+  mean: 127.5
+  std: 128.0
+
+recognizer:
+  # ArcFace model interface
+  input_size: 112
+  mean: 127.5
+  std: 127.5
+  # canonical positions (eyes, nose, mouth corners) for 112x112
+  template:
+    - [38.2946, 51.6963]
+    - [73.5318, 51.5014]
+    - [56.0252, 71.7366]
+    - [41.5493, 92.3655]
+    - [70.7299, 92.2041]
+
+auth:
+  # PAM services where the face is accepted; all others use the password.
+  # gdm-irface = lock screen: it runs in parallel with the password, like
+  # the fingerprint reader (gdm-password stays password-only, never blocked)
+  services: [gdm-irface, sudo, sudo-i, polkit-1, su, login]
+  # maximum scan time [s]
+  timeout_s: 3.0
+  # if no face is seen within this time, fall back to the password [s]
+  no_face_timeout_s: 1.2
+  # per service: scan time and wait for a face [s]. On the lock screen
+  # (gdm-irface) the password can always be used in parallel, so the face is
+  # searched for longer; after a failure, retry with the badge button.
+  service_timeout_s:
+    gdm-irface: 10.0
+  service_no_face_timeout_s:
+    gdm-irface: 10.0
+  # minimum cosine similarity with the enrolled faces
+  match_threshold: 0.60
+  # range in which the threshold can be changed from the app (with password)
+  threshold_min: 0.40
+  threshold_max: 0.85
+  threshold_decimals: 2
+  # average of the k most similar enrolled samples
+  top_k: 3
+  # frames (not necessarily consecutive) above threshold needed to unlock
+  frames_required: 2
+  # minimum face side in pixels (face too far away = rejected)
+  min_face_px: 70
+  min_det_score: 0.6
+  # no face authentication when the request comes from a remote host (ssh)
+  skip_remote: true
+  # ask for the password at the first login after boot: it is needed to
+  # unlock the GNOME keyring. The face works for screen unlock, sudo, polkit.
+  password_on_first_login: true
+  first_login_services: [gdm-irface, gdm-password, login]
+  # PAM client margin on top of timeout_s [s]
+  client_margin_s: 2.0
+
+liveness:
+  # In IR, screens and phones look black: faces that are too dark are rejected.
+  # minimum mean brightness (0-255) of the face area
+  min_face_brightness: 25
+  # minimum contrast (standard deviation) of the face area
+  min_face_contrast: 8
+
+enroll:
+  # enrollment duration [s]: move your head slightly
+  duration_s: 10
+  # samples to keep (the most different from each other)
+  samples: 25
+  # maximum total samples after one or more "irface add"
+  max_samples: 60
+  min_det_score: 0.7
+  min_face_px: 90
+  # frames read per camera open (few = conditions similar to a real unlock)
+  frames_per_open: 3
+  # the whole face must be inside the frame, with this margin [px]
+  edge_margin_px: 5
+  # two samples more similar than this are considered duplicates
+  dedupe_similarity: 0.97
+
+ui:
+  # lock screen PAM service, started in the background by GNOME Shell next
+  # to the password (like the fingerprint reader)
+  lock_service: gdm-irface
+  # services that show the animated GNOME Shell popup
+  popup_services: [gdm-irface, sudo, sudo-i, polkit-1, su, login]
+  # lines printed in the terminal / dialog for each event (empty = none)
+  terminal_messages: {}
+
+  # Popup settings (irface GNOME Shell extension). The popup grows from the
+  # top edge, below the camera, like a drop that expands with a spring.
+  popup:
+    # screen where it appears: builtin (the laptop panel) or primary
+    monitor: builtin
+    # closed shape (size of the starting "drop") and open shape [px]
+    seed_width_px: 30
+    seed_height_px: 10
+    width_px: 360
+    height_px: 92
+    # distance from the top edge when open [px]
+    margin_top_px: 10
+    # side of the scanner circle [px]
+    scanner_px: 60
+    # opening spring: stiffness and damping (damping < 1 = bounce)
+    spring_stiffness: 300
+    spring_damping: 0.48
+    spring_mass: 1.0
+    # durations [ms]
+    open_ms: 1100
+    close_ms: 480
+    # closing: small pull back before going back into the camera (strength)
+    close_back: 1.8
+    content_fade_ms: 220
+    sweep_period_ms: 1400
+    success_hold_ms: 750
+    fail_hold_ms: 1100
+    shake_ms: 520
+    shake_px: 12
+    shake_count: 4
+    # black pill that seems to come out of the camera, with a colored halo
+    background: "rgba(6, 6, 8, 0.95)"
+    border: "rgba(255, 255, 255, 0.08)"
+    shadow_color: "rgba(0, 0, 0, 0.55)"
+    shadow_y_px: 10
+    shadow_blur_px: 38
+    shadow_spread_px: 2
+    # halo in the state color (accent / green / yellow) cast below
+    halo_alpha: 0.55
+    halo_fade_ms: 900
+    halo_result_decay: 0.6
+    # pill "breath" when you are recognized
+    success_breath: 0.08
+    success_breath_height: 0.6
+    success_breath_ms: 420
+    # holographic aura flowing around the pill (rotating colors;
+    # "accent" = accent color), with a wave on the result
+    aura_colors: [accent, "#22d3ee", "#8b5cf6", "#ec4899"]
+    aura_margin_px: 44
+    aura_period_ms: 2600
+    aura_layers: 7
+    aura_layer_px: 3.5
+    aura_segments: 96
+    aura_alpha: 0.42
+    aura_bloom: 1.2
+    aura_bloom_ms: 800
+    # sparks on recognition
+    sparks: 28
+    spark_speed_px_s: 150
+    spark_speed_min: 0.45
+    spark_ms: 750
+    spark_px: 1.8
+    spark_glow_px: 6
+    # flash color during the state change (accent -> green/yellow)
+    flash_color: "#ffffff"
+    # light sheen on success: duration, delay, width (fraction),
+    # skew (fraction of the height), strength
+    sheen_ms: 650
+    sheen_delay_ms: 120
+    sheen_width: 0.35
+    sheen_skew: 0.8
+    sheen_alpha: 0.22
+    # the shape grows first in width and then in height (drop effect):
+    # ratio between the stiffness of the height spring and the width spring
+    height_spring_ratio: 0.7
+    # opening fraction after which the content appears, and its start scale
+    content_reveal_at: 0.55
+    content_scale_from: 0.88
+    padding_px: 16
+    gap_px: 14
+    # scanner: ring width, track, rotating arc (fraction of a turn)
+    ring_width_px: 3.5
+    track_alpha: 0.14
+    sweep_arc: 0.30
+    sweep_segments: 28
+    scanline_alpha: 0.35
+    inner_glow_alpha: 0.18
+    # real face landmarks (from the daemon) drawn in the scanner
+    face_fill: 0.5
+    dot_px: 2.6
+    dot_glow_px: 7
+    mesh_alpha: 0.35
+    idle_face_alpha: 0.35
+    # smooth tracking of face and progress [ms]
+    smoothing_ms: 90
+    # success: scanner bounce, expanding wave, drawn check mark
+    success_bounce: 0.22
+    success_pulse_ms: 700
+    check_ms: 380
+    # pulsing glowing border while scanning
+    border_glow_alpha: 0.55
+    # minimum of the pulse (border, idle face), fraction of the maximum
+    border_glow_min: 0.4
+    # drawing details
+    scanline_width: 0.5
+    glyph_stroke: 1.6
+    dot_glow_alpha: 0.9
+    mesh_line_px: 1.0
+    idle_line_px: 1.5
+    success_pulse_alpha: 0.8
+    success_pulse_from: 0.6
+    # time after which the scanner bounce is over [ms] (then the lock screen
+    # badge stops redrawing)
+    bounce_settle_ms: 900
+    screenshot_margin_px: 48
+    # daemon channel: reconnect delay [ms]
+    reconnect_ms: 2000
+    # lock screen: no automatic scan right after locking (Super+L) [ms].
+    # After that the scan starts once per wake-up, on mouse movement or on
+    # resume from suspend; after a failure only with the Retry button. A key
+    # press always opens the password prompt.
+    lock_grace_ms: 2500
+    # D-Bus test interface (animates the popup without a camera, screenshots)
+    debug_dbus: false
+    # colors: "accent" = GNOME accent color
+    scan_color: accent
+    success_color: "#33d17a"
+    fail_color: "#f6d32d"
+    text_color: "#ffffff"
+    subtext_color: "rgba(255, 255, 255, 0.62)"
+    font_title_pt: 13
+    font_sub_pt: 10
+    # texts per event
+    titles:
+      start: "Scanning your face"
+      face: "Looking good"
+      # {name} = first name of the account
+      ok: "Hello, {name}!"
+      "fail:noface": "No face found"
+      "fail:nomatch": "Face not recognized"
+      "fail:camera": "Camera unavailable"
+    subtitles:
+      gdm-irface: "Unlock · or type your password"
+      sudo: "Administrator · sudo"
+      sudo-i: "Administrator · sudo"
+      polkit-1: "Administrator authorization"
+      su: "Administrator · su"
+      login: "Sign in"
+      fail: "Use your password"
+
+  # Lock screen (irface GNOME Shell extension): badge with the face state
+  # below the clock and above the password field.
+  lock:
+    # animated popup at the top on the lock screen too, above the clock and
+    # while typing the password (as for sudo)
+    show_popup: true
+    badge:
+      on_clock: true
+      # with show_popup the badge hides while scanning (it stays for the
+      # waiting state and for the Retry button after a failure)
+      hide_while_scanning: true
+      # above the password field: no, the password prompt stays as in GNOME
+      on_prompt: false
+      scanner_px: 40
+      min_width_px: 300
+      radius_px: 999
+      padding_v_px: 10
+      padding_h_px: 14
+      gap_px: 12
+      margin_top_px: 26
+      background: "rgba(0, 0, 0, 0.32)"
+      border: "rgba(255, 255, 255, 0.10)"
+      # border tinted with the state color while scanning
+      border_glow_alpha: 0.55
+      # border color levels (fewer = fewer style recalculations)
+      border_color_steps: 16
+      font_title_pt: 12
+      font_sub_pt: 9.5
+      # button to repeat the scan after a failure
+      button_background: "rgba(255, 255, 255, 0.14)"
+      button_background_hover: "rgba(255, 255, 255, 0.24)"
+      button_radius_px: 999
+      button_padding_v_px: 6
+      button_padding_h_px: 14
+      font_button_pt: 10
+    # after a click on the Retry button, for this time a click does not open
+    # the password prompt (the click belongs to the button) [ms]
+    retry_click_guard_ms: 400
+    # face in parallel while typing the password (also starts on the first
+    # key press, if it has not started yet in this wake-up)
+    face_while_typing: true
+    # delay of the face start after the first key press [ms]
+    face_start_delay_ms: 0
+    # like GNOME does for the fingerprint: new "hold" if the verifier hold
+    # was already released (diagnostic switch)
+    replace_hold: true
+    # diagnostics in the journal (irface-trace): GDM verifier and prompt
+    # calls, text length, focus. Never the password text.
+    trace: false
+    texts:
+      idle: "Face unlock ready"
+      idle_sub: "Move the mouse to scan · type for password"
+      retry_button: "Retry"
+      scan_sub: "Look at the screen · type for password"
+      ok_sub: "Unlocking…"
+      skip_sub: "Use your password"
+      # scan skipped, by reason (empty/missing = badge in waiting state)
+      skip:
+        privacy: "Camera shutter is closed"
+        nocamera: "IR camera not found"
+        noenroll: "No face enrolled"
+
+  # Unlock: GNOME enables all extensions again while the lock screen slides
+  # away, and the shell freezes for ~1.5 s. With stagger_extensions it waits
+  # for the end of the animation (at most max_wait_ms) and enables one
+  # extension at a time, with gap_ms between them.
+  unlock:
+    stagger_extensions: true
+    max_wait_ms: 1500
+    gap_ms: 16
+
+# "Face Unlock" app (irface-app, GTK4 + libadwaita). Same look as the GNOME
+# Shell popup (ui.popup): dark glass, scanner with a trail, springs.
+app:
+  # window and layout [px]
+  window:
+    default_width_px: 780
+    default_height_px: 900
+    min_width_px: 360
+    min_height_px: 560
+    # maximum content width (Adw.Clamp) and where it starts to tighten
+    content_max_px: 760
+    content_tighten_px: 600
+    camera_max_px: 900
+    camera_tighten_px: 720
+  layout:
+    page_margin_px: 24
+    section_spacing_px: 22
+    spacing_px: 12
+    small_spacing_px: 6
+    hero_padding_px: 28
+    card_padding_px: 18
+    button_min_width_px: 220
+    stage_min_height_px: 240
+
+  # style (CSS generated at startup). The "glass" part is always dark, even
+  # with the light theme, like the popup.
+  style:
+    glass_background: "rgba(14, 14, 18, 0.78)"
+    glass_background_solid: "rgb(20, 20, 26)"
+    # fill of the app glass surfaces (no blur behind as in GNOME Shell: an
+    # almost opaque gradient gives the same depth)
+    glass_fill: "linear-gradient(160deg, rgba(40, 40, 50, 0.97), rgba(14, 14, 18, 0.97) 70%)"
+    glass_border: "rgba(255, 255, 255, 0.10)"
+    glass_border_px: 1
+    glass_shadow: "0 18px 48px rgba(0, 0, 0, 0.32)"
+    glass_radius_px: 30
+    card_radius_px: 22
+    stage_radius_px: 22
+    text_color: "#ffffff"
+    subtext_color: "rgba(255, 255, 255, 0.62)"
+    chip_background: "rgba(255, 255, 255, 0.08)"
+    chip_radius_px: 999
+    chip_padding_v_px: 5
+    chip_padding_h_px: 12
+    hero_title_pt: 21
+    hero_sub_pt: 11
+    instruction_pt: 17
+    caption_pt: 10
+    score_pt: 34
+    chip_pt: 10
+    status_icon_px: 56
+    chip_icon_px: 14
+    # font weights (CSS)
+    weight_title: 800
+    weight_strong: 700
+    weight_chip: 650
+    # tint of the status labels (green/yellow) on the glass background
+    chip_tint_alpha: 0.16
+    # status pill at the bottom of the stage
+    pill_margin_px: 18
+    # soft background behind the stage (radial gradient from the accent color)
+    halo_alpha: 0.22
+
+  # colors: "accent" = GNOME accent color
+  colors:
+    scan: accent
+    success: "#33d17a"
+    fail: "#f6d32d"
+    track: "rgba(255, 255, 255, 0.13)"
+    tick_off: "rgba(255, 255, 255, 0.17)"
+    landmark: "#ffffff"
+    landmark_line: "rgba(255, 255, 255, 0.22)"
+    dim_outside: "rgba(8, 8, 12, 0.58)"
+    stage_inner: "rgba(255, 255, 255, 0.04)"
+    gauge_track: "rgba(255, 255, 255, 0.10)"
+    threshold_mark: "rgba(255, 255, 255, 0.85)"
+    gauge_label: "rgba(255, 255, 255, 0.62)"
+    # band of allowed threshold values and mark of the saved threshold
+    gauge_range: "rgba(255, 255, 255, 0.08)"
+    saved_mark: "rgba(255, 255, 255, 0.40)"
+    thumb: "#ffffff"
+    badge_mark: "rgb(14, 14, 18)"
+
+  # motion: springs (damping < 1 = bounce), periods [ms]
+  motion:
+    # generic UI spring
+    ui_spring: {damping_ratio: 0.86, mass: 1.0, stiffness: 240}
+    # face tracking (guide circle and landmarks)
+    track_spring: {damping_ratio: 1.0, mass: 1.0, stiffness: 420}
+    # framing (zoom and pan of the image): softer
+    view_spring: {damping_ratio: 1.0, mass: 1.0, stiffness: 120}
+    # fill of the ring segments
+    fill_spring: {damping_ratio: 0.78, mass: 1.0, stiffness: 180}
+    # score gauge
+    gauge_spring: {damping_ratio: 0.82, mass: 1.0, stiffness: 150}
+    # success bounce (scale) and color change
+    success_spring: {damping_ratio: 0.42, mass: 1.0, stiffness: 320}
+    color_spring: {damping_ratio: 1.0, mass: 1.0, stiffness: 200}
+    # check mark stroke
+    check_spring: {damping_ratio: 1.0, mass: 1.0, stiffness: 120}
+    # horizontal shake (failure, wrong password)
+    shake_spring: {damping_ratio: 0.16, mass: 1.0, stiffness: 1100}
+    shake_velocity_px_s: 480
+    # start scale of the success bounce
+    success_scale_from: 0.86
+    # rotation of the trail (like ui.popup.sweep_period_ms)
+    sweep_period_ms: 1400
+    # trail: fraction of the turn covered by the tail
+    sweep_tail_fraction: 0.34
+    # slow breathing of the illustration and of the dots
+    pulse_period_ms: 2600
+    # crossfade between states (Gtk.Stack)
+    crossfade_ms: 320
+    # pause on success before asking for the password
+    success_hold_ms: 1100
+    # how long a test state must stay stable before it is shown [frames]
+    state_hold_frames: 2
+
+  # scanner (illustration and ring on the camera) [px]
+  scanner:
+    hero_size_px: 236
+    hero_radius_ratio: 0.36
+    track_width_px: 2.5
+    sweep_width_px: 4.5
+    glow_blur_px: 9
+    glow_alpha: 0.75
+    tick_count: 72
+    tick_width_px: 3.5
+    tick_length_px: 9
+    tick_lit_length_px: 17
+    tick_gap_px: 12
+    # segments close to the head direction: extra light
+    tick_cursor_spread_rad: 0.35
+    tick_cursor_alpha: 0.55
+    landmark_radius_px: 3.2
+    landmark_glow_px: 7
+    check_width_px: 7
+    check_size_ratio: 0.46
+    # check mark: three points in unit coordinates (side 1, center 0)
+    check_points: [[-0.36, 0.02], [-0.10, 0.27], [0.38, -0.25]]
+    # dots of the stylized face in the illustration (coordinates in radii)
+    hero_face_points:
+      - [-0.34, -0.16]
+      - [0.34, -0.16]
+      - [0.0, 0.10]
+      - [-0.27, 0.38]
+      - [0.27, 0.38]
+    hero_dot_px: 5
+    hero_dot_glow_px: 12
+    # green badge with check mark (face enrolled / recognized)
+    badge_px: 15
+    badge_check_width_px: 3
+    badge_check_ratio: 0.75
+    badge_angle_rad: 2.356
+    hero_badge_px: 22
+
+  # IR preview
+  preview:
+    # mirrored like a mirror (more natural)
+    mirror: true
+    # texture scaling filter: linear, trilinear, nearest
+    filter: linear
+    # gamma correction of the displayed image (display only)
+    gamma: 0.85
+    # guide circle: radius = face side x ratio, limited between min and max
+    # (fractions of the stage height); without a face it goes back to center
+    guide_face_ratio: 0.95
+    guide_min_ratio: 0.22
+    guide_max_ratio: 0.40
+    guide_idle_ratio: 0.32
+    follow_face: true
+    # digital zoom towards the face: the guide circle tends to this radius
+    # (fraction of the stage height), without going past zoom_max
+    zoom_target_ratio: 0.33
+    zoom_max: 1.7
+    # feather of the mask edge [px]
+    mask_feather_px: 14
+
+  # camera and service
+  camera:
+    # silent retry if the camera is busy (e.g. sudo in progress) [s]
+    busy_retry_s: 0.7
+    # privacy shutter check interval while it is closed [s]
+    privacy_poll_s: 1.0
+    # release the camera when the window is not active
+    release_on_focus_loss: true
+    # maximum wait for the camera to close on exit [s]
+    shutdown_wait_s: 3.0
+  daemon:
+    timeout_s: 8.0
+    # PAM check of a wrong password takes ~2 s
+    password_timeout_s: 30.0
+
+  # guided enrollment
+  enroll:
+    # maximum time [s]; when it expires, what was collected is saved if
+    # there are >= min_samples
+    timeout_s: 90
+    min_samples: 8
+    # minimum pause between two accepted samples [s]
+    sample_interval_s: 0.12
+    # with "Add samples": minimum new samples to send even if this goes past
+    # enroll.max_samples (the service drops the oldest)
+    append_min_new: 12
+    # face too large (fraction of the frame height): move back
+    max_face_ratio: 0.78
+    # head pose from the 5 landmarks: yaw = nose offset from the center of
+    # the eyes / distance between the eyes; pitch = (nose position between
+    # eyes and mouth - neutral) x gain
+    pitch_neutral: 0.45
+    pitch_gain: 2.0
+    # the first "straight" frames recalibrate the neutral pose (the camera is
+    # above the screen) if the offset is below calibrate_max_offset
+    calibrate_frames: 4
+    calibrate_max_offset: 0.22
+    # pose radii: center, minimum for a direction, maximum accepted
+    center_radius: 0.07
+    direction_min_radius: 0.11
+    max_radius: 0.65
+    # pose groups: direction (yaw, pitch) and required samples. The first one
+    # is the center; the others fill the ring in their direction.
+    bins:
+      - {name: center, yaw: 0.0, pitch: 0.0, target: 6, hint: "Look straight at the screen"}
+      - {name: left, yaw: -1.0, pitch: 0.0, target: 3, hint: "Slowly turn your head to the left"}
+      - {name: up-left, yaw: -0.7, pitch: -0.7, target: 3, hint: "Now up and to the left"}
+      - {name: up, yaw: 0.0, pitch: -1.0, target: 3, hint: "Raise your chin a little"}
+      - {name: up-right, yaw: 0.7, pitch: -0.7, target: 3, hint: "Now up and to the right"}
+      - {name: right, yaw: 1.0, pitch: 0.0, target: 3, hint: "Slowly turn your head to the right"}
+      - {name: down-right, yaw: 0.7, pitch: 0.7, target: 3, hint: "Now down and to the right"}
+      - {name: down, yaw: 0.0, pitch: 1.0, target: 3, hint: "Lower your chin a little"}
+      - {name: down-left, yaw: -0.7, pitch: 0.7, target: 3, hint: "Finally down and to the left"}
+    texts:
+      noface: "Bring your face into view"
+      small: "Move a little closer"
+      large: "Move back a little"
+      cut: "Face cut off: center it"
+      dark: "Too dark"
+      unsteady: "Hold your face still"
+      too_far: "Turn your head a little less"
+      done: "Done!"
+      timeout: "Time is up"
+
+  # recognition test
+  test:
+    # score gauge scale
+    gauge_min: 0.0
+    gauge_max: 1.0
+    # decimals shown for the score and for the time per frame
+    score_digits: 2
+    latency_digits: 0
+    gauge_height_px: 12
+    gauge_mark_px: 3
+    # space between the bar and the labels below it [px]
+    gauge_label_gap_px: 10
+    # adjustable threshold on the bar: draggable handle [px]
+    thumb_radius_px: 11
+    thumb_ring_px: 3
+    # suggested threshold: low percentile of the recent scores (0 = the
+    # lowest) minus a margin, within auth.threshold_min..max
+    suggest_window_frames: 45
+    suggest_min_frames: 15
+    suggest_percentile: 10
+    suggest_margin: 0.25
+    # cap of the suggested threshold (a real unlock uses the first frames,
+    # which score lower)
+    suggest_max: 0.65
+
+  # development only: IRFACE_APP_SNAPSHOT=file.png saves the window and exits
+  debug:
+    snapshot_delay_ms: 2600
+
+benchmark:
+  # percentiles shown by scripts/benchmark-log.py, besides median and fastest
+  percentiles: [90, 99]

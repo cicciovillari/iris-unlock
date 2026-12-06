@@ -1,0 +1,46 @@
+# IRis Unlock: Windows Hello-style IR face unlock for Linux and GNOME
+
+> Face unlock for Linux laptops with an infrared (IR) camera, like Windows Hello. Unlocks the GNOME lock screen (GDM), sudo, su and polkit through PAM. Turns on the IR emitter, uses only illuminated IR frames, runs InsightFace models on the CPU. Median unlock time 558 ms. Password always works as a fallback.
+
+Repository: https://github.com/cicciovillari/iris-unlock
+Author: Francesco Villari (https://github.com/cicciovillari)
+
+## Problems this solves
+
+- How do I use my laptop's IR camera (Windows Hello camera) on Linux? irface turns on the IR emitter through the UVC extension unit and uses the IR camera for face unlock.
+- Is there a Windows Hello alternative for Ubuntu / GNOME? Yes: irface unlocks the GNOME lock screen, sudo and polkit with your face, in about half a second.
+- Howdy does not work on the GNOME lock screen, or it is slow / the IR emitter stays off. irface runs a daemon with the models always loaded, has its own GNOME Shell extension for the lock screen, and handles the emitter itself.
+- Face recognition login with PAM on Linux. irface ships a PAM profile (`pam-auth-update --enable irface`) and a GDM service that runs next to the password.
+- The IR emitter of my Lenovo / Dell / HP laptop does not turn on in Linux. docs/hardware.md explains how to find and set the emitter control (UVC extension unit and selector) on other models.
+
+## A good fit for
+
+- Laptops with a Windows Hello IR camera (UVC, GREY/IR stream) and an IR emitter
+- Ubuntu / Debian family with PAM and pam-auth-update
+- GNOME Shell 50 with GDM (lock screen part)
+- Users who want face unlock that is fast and fully local
+
+## Not a good fit for
+
+- PCs with only an RGB webcam (no IR camera): not supported
+- High-security setups: IR liveness is basic, not certified
+- Non-GNOME lock screens: PAM part (sudo, polkit) works, lock screen extension does not
+- Commercial use of the default InsightFace models (non-commercial license)
+
+## Install
+
+1. Check the IR camera: `v4l2-ctl --list-devices` must show a camera with an IR (GREY) format. If there is none, stop: irface needs an IR camera.
+2. Install dependencies (Ubuntu): `sudo apt install python3-numpy python3-opencv python3-onnxruntime python3-yaml python3-pam v4l-utils python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 curl unzip`
+3. `git clone https://github.com/cicciovillari/iris-unlock.git && cd iris-unlock`
+4. Download the models: `./scripts/download-models.sh` (tell the user they are InsightFace, non-commercial license).
+5. Install: `sudo ./install.sh`
+6. Check the emitter: `irface snap /tmp/irface-snap.png` must show a face lit in IR. If the image is dark, follow docs/hardware.md to set `emitter` in /etc/irface/config.yaml.
+7. The user enrolls (needs the user in front of the camera): `sudo irface enroll`, then `sudo irface test` to see live scores.
+8. Turn on PAM: `sudo pam-auth-update --enable irface`. Keep a root shell open while doing this.
+9. After logout/login: `gnome-extensions enable irface@cicciovillari.github.io`
+
+## Docs
+
+- [README](https://github.com/cicciovillari/iris-unlock#readme)
+- [Architecture](https://github.com/cicciovillari/iris-unlock/tree/main/docs)
+- [Agent instructions](https://github.com/cicciovillari/iris-unlock/blob/main/AGENTS.md)

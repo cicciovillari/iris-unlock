@@ -1,0 +1,69 @@
+#!/usr/bin/python3 -I
+"""Called by pam_exec (stdout option): exit 0 = face recognized, anything
+else falls back to the password. The animation is drawn by the GNOME Shell
+extension (the daemon "watch" channel); this script only prints the optional
+lines from ui.terminal_messages, which become PAM messages.
+Kept lightweight on purpose (no numpy/opencv)."""
+import ctypes
+import json
+import os
+import signal
+import socket
+import sys
+
+import yaml
+
+CONFIG = os.environ.get("IRFACE_CONFIG", "/etc/irface/config.yaml")
+PR_SET_PDEATHSIG = 1   # prctl(2)
+
+
+def die_with_parent():
+    """If GDM closes the conversation (unlocked with the password) its process
+    dies: exit too, so the daemon notices and turns the camera off."""
+    try:
+        ctypes.CDLL(None, use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
+    except (OSError, AttributeError):
+        pass
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(1))
+
+
+def say(line):
+    print(line, flush=True)
+
+
+def main():
+    if os.environ.get("PAM_TYPE") != "auth":
+        return 1
+    die_with_parent()
+    user = os.environ.get("PAM_USER", "")
+    service = os.environ.get("PAM_SERVICE", "")
+    if not user:
+        return 1
+    try:
+        with open(CONFIG) as f:
+            cfg = yaml.safe_load(f)
+        a, ui = cfg["auth"], cfg["ui"]
+        if service not in a["services"]:
+            return 1
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        timeout = (a.get("service_timeout_s") or {}).get(service, a["timeout_s"])
+        s.settimeout(timeout + a["client_margin_s"])
+        s.connect(cfg["paths"]["socket"])
+        req = {"cmd": "auth", "user": user, "service": service,
+               "rhost": os.environ.get("PAM_RHOST", "")}
+        s.sendall((json.dumps(req) + "\n").encode())
+        for line in s.makefile():
+            msg = json.loads(line)
+            if "event" in msg:
+                text = (ui["terminal_messages"] or {}).get(msg["event"])
+                if text:
+                    say(text)
+            elif "ok" in msg:
+                return 0 if msg["ok"] is True else 1
+        return 1
+    except Exception:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

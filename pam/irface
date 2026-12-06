@@ -1,0 +1,7 @@
+Name: Face unlock (irface, IR camera)
+Default: no
+Priority: 270
+Auth-Type: Primary
+Auth:
+	[success=1 default=ignore]	pam_succeed_if.so service in gdm-password quiet
+	[success=end default=ignore]	pam_exec.so quiet stdout /usr/local/lib/irface/irface-pam

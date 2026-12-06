@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Face Unlock
+GenericName=Face Recognition
+Comment=Enroll, test and delete your face for infrared camera unlock
+Exec=irface-app
+Icon=io.github.cicciovillari.FaceUnlock
+Terminal=false
+StartupNotify=true
+Categories=GTK;GNOME;Settings;Security;
+Keywords=face unlock;unlock;face;recognition;irface;camera;infrared;IR;Windows Hello;

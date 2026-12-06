@@ -1,0 +1,16 @@
+#!/usr/bin/python3
+"""Face Unlock: enroll, test and delete your face (irface)."""
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+
+from faceunlock import settings  # noqa: E402
+
+settings.setup_paths()
+
+from faceunlock.app import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

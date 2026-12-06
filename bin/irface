@@ -1,0 +1,169 @@
+#!/usr/bin/python3
+"""irface: enroll and test IR face unlock.
+
+  sudo irface enroll [user]     enroll your face (replaces the old one)
+  sudo irface add [user]        add samples (e.g. with/without glasses)
+  sudo irface test [user]       live scores, to tune the threshold
+  sudo irface remove [user]     delete the enrolled face
+  sudo irface list              enrolled users
+  irface snap [file.png]        save an IR image with the detected faces
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.environ.get("IRFACE_LIB", "/usr/local/lib/irface"))
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+
+from irface.camera import Camera, find_device, privacy_closed  # noqa: E402
+from irface.core import Store, load_config  # noqa: E402
+from irface.engine import Engine, face_stats, match  # noqa: E402
+
+
+def target_user(args):
+    return args[0] if args else os.environ.get("SUDO_USER") or os.environ["USER"]
+
+
+def open_camera(cfg):
+    dev = find_device(cfg["camera"])
+    if dev is None:
+        sys.exit("IR camera not found")
+    if privacy_closed(dev):
+        sys.exit("the camera privacy shutter is closed: open it and try again")
+    return Camera(cfg["camera"], dev, cfg["emitter"])
+
+
+def diverse(embs, n, dedupe):
+    """Pick up to n samples that are as different from each other as possible."""
+    chosen = [0]
+    while len(chosen) < min(n, len(embs)):
+        sims = (embs @ embs[chosen].T).max(axis=1)
+        sims[chosen] = np.inf
+        i = int(np.argmin(sims))
+        if sims[i] >= dedupe:
+            break
+        chosen.append(i)
+    return embs[chosen]
+
+
+def enroll(cfg, user, append):
+    e, st = cfg["enroll"], Store(cfg)
+    eng = Engine(cfg)
+    embs = []
+    print(f"Enrolling '{user}': look at the screen and slowly move your head "
+          f"(left, right, up, down) for {e['duration_s']} seconds...")
+    cam = open_camera(cfg)
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < e["duration_s"]:
+        # the camera is reopened often: unlock uses the first frames after the
+        # camera starts (exposure not settled yet), so those must be learned too
+        with cam:
+            for _ in range(e["frames_per_open"]):
+                img = cam.read()
+                if img is None:
+                    continue
+                faces = eng.det.detect(img)
+                if not faces:
+                    continue
+                f = faces[0]
+                if f.size < e["min_face_px"] or f.score < e["min_det_score"]:
+                    continue
+                x1, y1, x2, y2 = f.box
+                m = e["edge_margin_px"]
+                if x1 < m or y1 < m or x2 > img.shape[1] - m or y2 > img.shape[0] - m:
+                    print("\r  face cut off: center it in the frame      ", end="", flush=True)
+                    continue
+                embs.append(eng.rec.embed(img, f))
+                print(f"\r  samples: {len(embs)}                               ", end="", flush=True)
+    print()
+    if not embs:
+        sys.exit("no face seen: check the IR illuminator (irface snap)")
+    embs = np.array(embs)
+    if append and (old := st.load(user)) is not None:
+        embs = np.vstack([old, embs])
+    sel = diverse(embs, e["samples"] if not append else e["max_samples"], e["dedupe_similarity"])
+    st.save(user, sel)
+    print(f"Saved {len(sel)} samples for '{user}'.")
+
+
+def test(cfg, user):
+    st = Store(cfg)
+    emb = st.load(user)
+    if emb is None:
+        sys.exit(f"no face enrolled for '{user}'")
+    a, lv = cfg["auth"], cfg["liveness"]
+    eng = Engine(cfg)
+    print(f"Threshold {a['match_threshold']}. Press Ctrl+C to quit.")
+    with open_camera(cfg) as cam:
+        try:
+            while True:
+                t = time.monotonic()
+                img = cam.read()
+                if img is None:
+                    print("read failed")
+                    continue
+                faces = eng.det.detect(img)
+                if not faces:
+                    print(f"no face  (frame brightness {img.mean():.0f})")
+                    continue
+                f = faces[0]
+                b, c = face_stats(img, f)
+                s = match(emb, eng.rec.embed(img, f), a["top_k"])
+                ok = (s >= a["match_threshold"] and f.size >= a["min_face_px"]
+                      and b >= lv["min_face_brightness"] and c >= lv["min_face_contrast"])
+                print(f"{'OK' if ok else '--'}  score {s:.3f}  face {f.size:.0f}px "
+                      f"det {f.score:.2f}  light {b:.0f} contrast {c:.0f}  "
+                      f"{(time.monotonic() - t) * 1000:.0f} ms")
+        except KeyboardInterrupt:
+            print()
+
+
+def snap(cfg, path):
+    eng = Engine(cfg)
+    with open_camera(cfg) as cam:
+        img = None
+        for _ in range(cfg["camera"]["buffers"] + 1):
+            img = cam.read()
+    if img is None:
+        sys.exit("read failed")
+    out = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+    for f in eng.det.detect(img):
+        x1, y1, x2, y2 = f.box.astype(int)
+        cv2.rectangle(out, (x1, y1), (x2, y2), (0, 255, 0), 2)
+        for p in f.kps.astype(int):
+            cv2.circle(out, tuple(p), 2, (0, 0, 255), -1)
+    cv2.imwrite(path, out)
+    print(f"{path}: mean brightness {img.mean():.1f}")
+
+
+def main():
+    if len(sys.argv) < 2 or sys.argv[1] in ("-h", "--help"):
+        print(__doc__)
+        return
+    cmd, args = sys.argv[1], sys.argv[2:]
+    cfg = load_config()
+    if cmd in ("enroll", "add", "remove", "test") and os.geteuid() != 0:
+        sys.exit("this command needs sudo")
+    if cmd == "enroll":
+        enroll(cfg, target_user(args), append=False)
+    elif cmd == "add":
+        enroll(cfg, target_user(args), append=True)
+    elif cmd == "test":
+        test(cfg, target_user(args))
+    elif cmd == "remove":
+        u = target_user(args)
+        print("removed" if Store(cfg).remove(u) else f"no face for '{u}'")
+    elif cmd == "list":
+        if os.geteuid() != 0:
+            sys.exit("this command needs sudo")
+        print("\n".join(Store(cfg).users()) or "(none)")
+    elif cmd == "snap":
+        snap(cfg, args[0] if args else "irface-snap.png")
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main()

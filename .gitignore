@@ -1,0 +1,28 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Models: downloaded by scripts/download-models.sh, never committed
+# (InsightFace non-commercial license, large files)
+models/*.onnx
+models/*.zip
+*.onnx
+
+# Personal data: never commit faces, IR frames or score logs
+*.npz
+scores.log
+*.log
+irface-snap*.png
+snap*.png
+
+# Local development artifacts
+.dev/
+*.tmp
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,8 @@
+{
+  "uuid": "irface@cicciovillari.github.io",
+  "name": "Face Unlock (irface)",
+  "description": "Animated popup for IR face recognition (irface) and lock screen face unlock that runs in parallel with the password, like the fingerprint reader.",
+  "shell-version": ["50"],
+  "session-modes": ["user", "unlock-dialog"],
+  "version": 1
+}

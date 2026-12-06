@@ -1,0 +1,29 @@
+[Unit]
+Description=irface: IR face unlock daemon
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/irface/irfaced
+WorkingDirectory=/usr/local/lib/irface
+Restart=on-failure
+RuntimeDirectory=irface
+RuntimeDirectoryMode=0755
+StateDirectory=irface
+StateDirectoryMode=0700
+LogsDirectory=irface
+LogsDirectoryMode=0700
+ProtectHome=yes
+ProtectSystem=strict
+# the threshold can be changed from the app and is saved in the config
+ReadWritePaths=/etc/irface
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+DeviceAllow=char-video4linux rw
+DevicePolicy=closed
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,28 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it using these metadata."
+title: "IRis Unlock: IR face unlock for Linux and GNOME"
+abstract: >-
+  Windows Hello-style infrared face unlock for Linux. A root daemon keeps
+  InsightFace SCRFD and ArcFace models in memory, controls the IR emitter through
+  the UVC extension unit, selects illuminated frames from the Microsoft
+  FrameIllumination metadata, and authenticates through PAM (GNOME lock screen,
+  GDM, sudo, polkit).
+type: software
+authors:
+  - given-names: Francesco
+    family-names: Villari
+version: 0.1.0
+date-released: "2026-12-06"
+license: MIT
+repository-code: "https://github.com/cicciovillari/iris-unlock"
+keywords:
+  - face unlock
+  - facial recognition
+  - infrared camera
+  - Windows Hello
+  - Linux
+  - GNOME
+  - GDM
+  - PAM
+  - Ubuntu
+  - InsightFace
