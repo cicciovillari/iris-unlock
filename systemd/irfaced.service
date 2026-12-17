@@ -1,6 +1,9 @@
 [Unit]
 Description=irface: IR face unlock daemon
-After=systemd-udevd.service
+# DeviceAllow=char-video4linux is resolved only when the service starts: if the
+# video driver is not loaded yet, the camera stays denied until a restart
+Wants=modprobe@videodev.service
+After=systemd-udevd.service modprobe@videodev.service
 
 [Service]
 Type=simple
